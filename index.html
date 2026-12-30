@@ -1,0 +1,369 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Open World Online</title>
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  overflow: hidden;
+  font-family: Arial, sans-serif;
+  background: #87ceeb;
+}
+
+canvas { display: block; }
+
+#info {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  color: white;
+  background: #0009;
+  padding: 12px;
+  border-radius: 10px;
+  pointer-events: none;
+}
+
+#chat {
+  position: absolute;
+  bottom: 15px;
+  left: 15px;
+  width: 280px;
+  color: white;
+}
+
+#messages {
+  height: 130px;
+  overflow-y: auto;
+  background: #0008;
+  padding: 8px;
+  border-radius: 8px;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+
+#chat input {
+  width: 100%;
+  padding: 12px;
+  border: 0;
+  border-radius: 7px;
+  outline: none;
+}
+
+#start {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: #0007;
+  color: white;
+}
+
+#start button {
+  padding: 18px 35px;
+  font-size: 20px;
+  border: 0;
+  border-radius: 12px;
+  cursor: pointer;
+  background: #24c76b;
+  color: white;
+}
+</style>
+</head>
+
+<body>
+
+<div id="info">
+  🌍 OPEN WORLD ONLINE<br>
+  Players: <span id="count">0</span><br>
+  WASD = Move | SHIFT = Run<br>
+  Mouse = Camera
+</div>
+
+<div id="chat">
+  <div id="messages"></div>
+  <input id="chatInput" placeholder="Type a message and press Enter...">
+</div>
+
+<div id="start">
+  <button id="play">JOIN WORLD</button>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+
+<script type="module">
+import * as THREE from
+"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js";
+
+const socket = io();
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+scene.fog = new THREE.Fog(0x87ceeb, 80, 250);
+
+const camera = new THREE.PerspectiveCamera(
+  70, innerWidth / innerHeight, 0.1, 500
+);
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x56734a, 2));
+
+const sun = new THREE.DirectionalLight(0xffffff, 2);
+sun.position.set(30, 60, 20);
+sun.castShadow = true;
+scene.add(sun);
+
+// Ground
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(500, 500),
+  new THREE.MeshStandardMaterial({color:0x55a64b})
+);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+// Random trees
+for(let i=0; i<180; i++){
+  const x = Math.random()*400-200;
+  const z = Math.random()*400-200;
+
+  const trunk = new THREE.Mesh(
+    new THREE.CylinderGeometry(.25,.4,2),
+    new THREE.MeshStandardMaterial({color:0x75452a})
+  );
+
+  trunk.position.set(x,1,z);
+  scene.add(trunk);
+
+  const leaves = new THREE.Mesh(
+    new THREE.SphereGeometry(1.5,8,8),
+    new THREE.MeshStandardMaterial({color:0x187c36})
+  );
+
+  leaves.position.set(x,3,z);
+  scene.add(leaves);
+}
+
+// Player creation
+function createPlayer(color = 0x3366ff){
+  const group = new THREE.Group();
+
+  const body = new THREE.Mesh(
+    new THREE.CapsuleGeometry(.45,.8,4,8),
+    new THREE.MeshStandardMaterial({color})
+  );
+  body.position.y = 1;
+  body.castShadow = true;
+  group.add(body);
+
+  const head = new THREE.Mesh(
+    new THREE.SphereGeometry(.35,12,12),
+    new THREE.MeshStandardMaterial({color:0xffcc99})
+  );
+  head.position.y = 2;
+  group.add(head);
+
+  return group;
+}
+
+const myPlayer = createPlayer(0x246bff);
+scene.add(myPlayer);
+
+let myId = null;
+let yaw = 0;
+let moveSpeed = 0.12;
+
+const keys = {};
+const others = {};
+
+let myX = 0;
+let myZ = 0;
+
+window.addEventListener("keydown", e => {
+  keys[e.code] = true;
+
+  if(["Space","ArrowUp","ArrowDown"].includes(e.code)){
+    e.preventDefault();
+  }
+});
+
+window.addEventListener("keyup", e => {
+  keys[e.code] = false;
+});
+
+renderer.domElement.addEventListener("click", () => {
+  renderer.domElement.requestPointerLock();
+});
+
+document.addEventListener("mousemove", e => {
+  if(document.pointerLockElement === renderer.domElement){
+    yaw -= e.movementX * 0.003;
+  }
+});
+
+// Mouse and keyboard movement
+function updateMovement(){
+  const running = keys.ShiftLeft || keys.ShiftRight;
+  const speed = running ? 0.25 : moveSpeed;
+
+  let forward = 0;
+  let side = 0;
+
+  if(keys.KeyW) forward++;
+  if(keys.KeyS) forward--;
+  if(keys.KeyA) side--;
+  if(keys.KeyD) side++;
+
+  const length = Math.hypot(forward, side);
+
+  if(length > 0){
+    forward /= length;
+    side /= length;
+
+    myX += (
+      -Math.sin(yaw)*forward +
+      Math.cos(yaw)*side
+    ) * speed;
+
+    myZ += (
+      -Math.cos(yaw)*forward -
+      Math.sin(yaw)*side
+    ) * speed;
+  }
+
+  myPlayer.position.set(myX,0,myZ);
+  myPlayer.rotation.y = yaw;
+}
+
+// Camera
+function updateCamera(){
+  const distance = 7;
+
+  camera.position.set(
+    myX + Math.sin(yaw)*distance,
+    5,
+    myZ + Math.cos(yaw)*distance
+  );
+
+  camera.lookAt(myX,1.3,myZ);
+}
+
+// Multiplayer
+socket.on("connect", () => {
+  myId = socket.id;
+});
+
+document.getElementById("play").onclick = () => {
+  const name = prompt("Enter your player name:") || "Player";
+  socket.emit("player:join", name);
+  document.getElementById("start").style.display = "none";
+};
+
+function addOther(p){
+  if(!p || p.id === myId || others[p.id]) return;
+
+  const player = createPlayer(
+    Math.random() * 0xffffff
+  );
+
+  player.position.set(p.x,0,p.z);
+  player.rotation.y = p.rot || 0;
+
+  scene.add(player);
+  others[p.id] = player;
+
+  updateCount();
+}
+
+function updateCount(){
+  document.getElementById("count").textContent =
+    Object.keys(others).length + 1;
+}
+
+socket.on("world:init", list => {
+  list.forEach(p => {
+    if(p.id !== myId) addOther(p);
+  });
+});
+
+socket.on("player:joined", addOther);
+
+socket.on("player:moved", p => {
+  const player = others[p.id];
+  if(!player) return;
+
+  player.position.set(p.x,0,p.z);
+  player.rotation.y = p.rot;
+});
+
+socket.on("player:left", id => {
+  if(others[id]){
+    scene.remove(others[id]);
+    delete others[id];
+  }
+  updateCount();
+});
+
+// Chat
+const chatInput = document.getElementById("chatInput");
+
+chatInput.addEventListener("keydown", e => {
+  if(e.key === "Enter" && chatInput.value.trim()){
+    socket.emit("chat:send", chatInput.value);
+    chatInput.value = "";
+  }
+
+  if(e.code === "Enter") e.stopPropagation();
+});
+
+socket.on("chat:message", data => {
+  const box = document.getElementById("messages");
+  const line = document.createElement("div");
+  line.textContent = data.name + ": " + data.message;
+  box.appendChild(line);
+  box.scrollTop = box.scrollHeight;
+});
+
+// Send position updates
+setInterval(() => {
+  if(socket.connected && myId){
+    socket.emit("player:move", {
+      x:myX,
+      z:myZ,
+      rot:yaw
+    });
+  }
+}, 50);
+
+// Game loop
+function animate(){
+  requestAnimationFrame(animate);
+
+  if(myId){
+    updateMovement();
+    updateCamera();
+  }
+
+  renderer.render(scene,camera);
+}
+
+animate();
+
+window.addEventListener("resize", () => {
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+</script>
+</body>
+</html>
